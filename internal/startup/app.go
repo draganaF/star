@@ -12,7 +12,7 @@ import (
 	"github.com/c12s/star/internal/servers"
 	"github.com/c12s/star/internal/services"
 	"github.com/c12s/star/internal/store"
-	"github.com/c12s/star/pkg/api"
+	starapi "github.com/c12s/star/pkg/api"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 )
@@ -38,32 +38,53 @@ func NewAppWithConfig(config *configs.Config) (*app, error) {
 }
 
 func (a *app) init() {
-	natsConn, err := NewNatsConn(a.config.NatsAddress())
-	if err != nil {
-		log.Fatalln(err)
-	}
-	a.shutdownProcesses = append(a.shutdownProcesses, func() {
-		log.Println("closing nats conn")
-		natsConn.Close()
-	})
-
 	nodeIdStore, err := store.NewNodeIdFSStore(a.config.NodeIdDirPath(), a.config.NodeIdFileName())
 	if err != nil {
 		log.Fatalln(err)
 	}
 
-	registrationClient, err := magnetarapi.NewRegistrationAsyncClient(a.config.NatsAddress())
+	registrationClient, err := magnetarapi.NewRegistrationAsyncClientTLS(a.config.NatsAddress(), a.config.CACertPath())
 	if err != nil {
 		log.Fatalln(err)
 	}
 
-	registrationService := services.NewRegistrationService(registrationClient, nodeIdStore)
+	registrationService := services.NewRegistrationService(
+		registrationClient,
+		nodeIdStore,
+		a.config.BootstrapToken(),
+		a.config.NodeType(),
+		a.config.CertPath(),
+		a.config.KeyPath(),
+	)
 	if !registrationService.Registered() {
 		err := registrationService.Register(a.config.MaxRegistrationRetries(), a.config.SerfBindAddress())
 		if err != nil {
 			log.Fatalln(err)
 		}
 	}
+
+	natsConn, err := NewNatsConnMTLS(
+		a.config.NatsMtlsAddress(),
+		a.config.CACertPath(),
+		a.config.CertPath(),
+		a.config.KeyPath(),
+	)
+	if err != nil {
+		log.Fatalln(err)
+	}
+	a.shutdownProcesses = append(a.shutdownProcesses, func() {
+		log.Println("closing nats mtls conn")
+		natsConn.Close()
+	})
+
+	clusterJoinConn, err := NewNatsConnTLS(a.config.NatsAddress(), a.config.CACertPath())
+	if err != nil {
+		log.Fatalln(err)
+	}
+	a.shutdownProcesses = append(a.shutdownProcesses, func() {
+		log.Println("closing nats tls conn")
+		clusterJoinConn.Close()
+	})
 
 	nodeId, err := nodeIdStore.Get()
 	if err != nil {
@@ -82,9 +103,9 @@ func (a *app) init() {
 	}
 	a.serfAgent = agent
 
-	a.clusterJoinListener = services.NewClusterJoinListener(natsConn, a.serfAgent, nodeId.Value, nodeIdStore)
+	a.clusterJoinListener = services.NewClusterJoinListener(clusterJoinConn, a.serfAgent, nodeId.Value, nodeIdStore)
 
-	configClient, err := kuiperapi.NewKuiperAsyncClient(a.config.NatsAddress(), nodeId.Value)
+	configClient, err := kuiperapi.NewKuiperAsyncClientTLS(a.config.NatsAddress(), nodeId.Value, a.config.CACertPath())
 	if err != nil {
 		log.Fatalln(err)
 	}
@@ -94,7 +115,7 @@ func (a *app) init() {
 	}
 	a.configAsyncServer = configAsyncServer
 
-	meridianClient, err := meridianapi.NewMeridianAsyncClient(a.config.NatsAddress(), nodeId.Value)
+	meridianClient, err := meridianapi.NewMeridianAsyncClientTLS(a.config.NatsAddress(), nodeId.Value, a.config.CACertPath())
 	if err != nil {
 		log.Fatalln(err)
 	}
@@ -110,7 +131,7 @@ func (a *app) init() {
 	}
 
 	s := grpc.NewServer()
-	api.RegisterStarConfigServer(s, configGrpcServer)
+	starapi.RegisterStarConfigServer(s, configGrpcServer)
 	reflection.Register(s)
 	a.grpcServer = s
 }
@@ -164,15 +185,25 @@ func (a *app) Start() error {
 	if err != nil {
 		return err
 	}
-	a.clusterJoinListener.Listen()
+	go a.clusterJoinListener.Listen()
 	return nil
 }
 
 func (a *app) GracefulStop() {
-	go a.configAsyncServer.GracefulStop()
-	a.grpcServer.GracefulStop()
-	a.serfAgent.Leave()
-	for _, shudownProcess := range a.shutdownProcesses {
-		shudownProcess()
+	if a.grpcServer != nil {
+		a.grpcServer.GracefulStop()
+	}
+	if a.configAsyncServer != nil {
+		go a.configAsyncServer.GracefulStop()
+	}
+	if a.serfAgent != nil {
+		a.serfAgent.Leave()
+	}
+	a.shutdown()
+}
+
+func (a *app) shutdown() {
+	for _, shutdownProcess := range a.shutdownProcesses {
+		shutdownProcess()
 	}
 }

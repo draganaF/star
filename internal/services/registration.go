@@ -6,19 +6,37 @@ import (
 	"log"
 	"strconv"
 
+	"crypto/ecdsa"
+
 	magnetarapi "github.com/c12s/magnetar/pkg/api"
 	"github.com/c12s/star/internal/domain"
+	"github.com/c12s/star/internal/security"
 )
 
 type RegistrationService struct {
 	client     *magnetarapi.RegistrationAsyncClient
 	nodeIdRepo domain.NodeIdStore
+	token      string
+	nodeType   string
+	certPath   string
+	keyPath    string
 }
 
-func NewRegistrationService(client *magnetarapi.RegistrationAsyncClient, nodeIdRepo domain.NodeIdStore) *RegistrationService {
+func NewRegistrationService(
+	client *magnetarapi.RegistrationAsyncClient,
+	nodeIdRepo domain.NodeIdStore,
+	token string,
+	nodeType string,
+	certPath string,
+	keyPath string,
+) *RegistrationService {
 	return &RegistrationService{
 		client:     client,
 		nodeIdRepo: nodeIdRepo,
+		token:      token,
+		nodeType:   nodeType,
+		certPath:   certPath,
+		keyPath:    keyPath,
 	}
 }
 
@@ -27,10 +45,17 @@ func (rs *RegistrationService) Register(maxRetries int8, bindAddress string) err
 	if err != nil {
 		log.Fatal(err)
 	}
-	req := rs.buildReq(bindAddress)
+
+	key, csrDER, err := security.GenerateKeyAndCSR(bindAddress)
+	if err != nil {
+		return fmt.Errorf("failed to generate key and CSR: %w", err)
+	}
+
+	req := rs.buildReq(bindAddress, csrDER)
+
 	for attemptsLeft := maxRetries; attemptsLeft > 0; attemptsLeft-- {
 		errChan := make(chan error)
-		err := rs.tryRegister(req, errChan)
+		err := rs.tryRegister(req, key, errChan)
 		if err == nil {
 			err = <-errChan
 			if err == nil {
@@ -42,14 +67,18 @@ func (rs *RegistrationService) Register(maxRetries int8, bindAddress string) err
 	return errors.New("max registration attempts exceeded")
 }
 
-func (rs *RegistrationService) tryRegister(req *magnetarapi.RegistrationReq, errChan chan<- error) error {
+func (rs *RegistrationService) tryRegister(req *magnetarapi.RegistrationReq, key *ecdsa.PrivateKey, errChan chan<- error) error {
 	err := rs.client.Register(req, func(resp *magnetarapi.RegistrationResp) {
-		errChan <- rs.nodeIdRepo.Put(domain.NodeId{Value: resp.NodeId})
+		if err := rs.nodeIdRepo.Put(domain.NodeId{Value: resp.NodeId}); err != nil {
+			errChan <- err
+			return
+		}
+		errChan <- security.SaveCredentials(resp.Certificate, key, rs.certPath, rs.keyPath)
 	})
 	return err
 }
 
-func (rs *RegistrationService) buildReq(bindAddress string) *magnetarapi.RegistrationReq {
+func (rs *RegistrationService) buildReq(bindAddress string, csrDER []byte) *magnetarapi.RegistrationReq {
 	builder := magnetarapi.NewRegistrationReqBuilder()
 	cpuCores, err := cpuCores()
 	if err == nil {
@@ -109,6 +138,10 @@ func (rs *RegistrationService) buildReq(bindAddress string) *magnetarapi.Registr
 	if err == nil {
 		builder = builder.AddFloat64Label("memory-totalGB", memoryTotalGB)
 	}
+	builder = builder.
+		SetNodeType(rs.nodeType).
+		SetToken(rs.token).
+		SetCSR(csrDER)
 	req := builder.Request()
 	req.Resources["mem"] = memoryTotalGB
 	req.Resources["cpu"] = cpuCores
@@ -118,8 +151,9 @@ func (rs *RegistrationService) buildReq(bindAddress string) *magnetarapi.Registr
 }
 
 func (rs *RegistrationService) Registered() bool {
-	if _, err := rs.nodeIdRepo.Get(); err != nil {
+	nodeId, err := rs.nodeIdRepo.Get()
+	if err != nil {
 		return false
 	}
-	return true
+	return nodeId.Value != ""
 }

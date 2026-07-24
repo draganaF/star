@@ -8,6 +8,7 @@ import (
 
 type Config struct {
 	natsAddress                        string
+	natsMtlsAddress                    string
 	registrationReqTimeoutMilliseconds int64
 	maxRegistrationRetries             int8
 	nodeIdDirPath                      string
@@ -15,10 +16,19 @@ type Config struct {
 	grpcServerAddress                  string
 	serfBindAddress                    string
 	serfBindPort                       int
+	bootstrapToken                     string
+	nodeType                           string
+	certPath                           string
+	keyPath                            string
+	caCertPath                         string
 }
 
 func (c *Config) NatsAddress() string {
 	return c.natsAddress
+}
+
+func (c *Config) NatsMtlsAddress() string {
+	return c.natsMtlsAddress
 }
 
 func (c *Config) RegistrationReqTimeoutMilliseconds() int64 {
@@ -49,6 +59,26 @@ func (c *Config) SerfBindPort() int {
 	return c.serfBindPort
 }
 
+func (c *Config) BootstrapToken() string {
+	return c.bootstrapToken
+}
+
+func (c *Config) NodeType() string {
+	return c.nodeType
+}
+
+func (c *Config) CertPath() string {
+	return c.certPath
+}
+
+func (c *Config) KeyPath() string {
+	return c.keyPath
+}
+
+func (c *Config) CACertPath() string {
+    return c.caCertPath
+}
+
 func NewFromEnv() (*Config, error) {
 	registrationReqTimeoutMilliseconds, err := strconv.Atoi(os.Getenv("REGISTRATION_REQ_TIMEOUT_MILLISECONDS"))
 	if err != nil {
@@ -67,6 +97,7 @@ func NewFromEnv() (*Config, error) {
 	}
 	return &Config{
 		natsAddress:                        os.Getenv("NATS_ADDRESS"),
+		natsMtlsAddress:                    os.Getenv("NATS_MTLS_ADDRESS"),
 		registrationReqTimeoutMilliseconds: int64(registrationReqTimeoutMilliseconds),
 		maxRegistrationRetries:             int8(maxRegistrationRetries),
 		nodeIdDirPath:                      os.Getenv("NODE_ID_DIR_PATH"),
@@ -74,5 +105,10 @@ func NewFromEnv() (*Config, error) {
 		grpcServerAddress:                  os.Getenv("STAR_ADDRESS"),
 		serfBindAddress:                    os.Getenv("BIND_ADDRESS"),
 		serfBindPort:                       serfBindPort,
+		bootstrapToken:                     os.Getenv("BOOTSTRAP_TOKEN"),
+		nodeType:                           os.Getenv("NODE_TYPE"),
+		certPath:                           os.Getenv("CERT_PATH"),
+		keyPath:                            os.Getenv("KEY_PATH"),
+		caCertPath: 												os.Getenv("CA_CERT_PATH"),
 	}, nil
 }
